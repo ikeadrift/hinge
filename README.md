@@ -65,6 +65,6 @@ Rings run from low to high. When two voices meet, Hinge looks for a nearby chord
 | Hold K2 and turn rings 1–4 | Tempo · glide · scale · space |
 | K2 + K3 | Save the session. Hinge also saves on exit. |
 
-In **PARAMETERS → EDIT**, adjust **brightness** for tone, **drift** for slow pitch movement and **space** for reverb. **Ticks / note** changes ring sensitivity. **Ring settle** chooses a quick snap or a slide over the glide time. The grid previews the landing note in either mode.
+In **PARAMETERS → EDIT**, adjust **brightness** for tone, **drift** for slow pitch movement and **space** for reverb. **Ticks / note** changes ring sensitivity. **Ring settle** chooses a quick snap or a slide over the glide time. The grid previews the landing note in either mode. Choose **grid update → on pause** in **PARAMETERS → EDIT** to wait for a pause in ring movement. In **live** mode the last complete map stays playable while the next one is prepared.
 
 **Grid mode** also offers **fifth voice** for a melody over the chord, **latch** for direct control of each voice, and **chords** for temporary changes on the bottom two rows. Choose **chord map** to return.

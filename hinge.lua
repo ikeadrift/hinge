@@ -32,6 +32,7 @@ function H:setup()
   self:option("hi_keys","keyboard",{"fourths","bands"},1)
   self:number("hi_lead","fifth level",0,100,80)
   self:option("hi_glow","pitch glow",{"off","on"},2)
+  self:option("hi_refresh","grid update",{"live","on pause"},1)
   self:option("hi_settle","ring settle",{"snap","glide"},1)
   self:option("hi_scale","scale",T.array(#scales,function(i) return scales[i][1] end),1)
   self:number("hi_glide","glide ms",5,900,95)
@@ -132,7 +133,7 @@ local function resting(h,v)
 end
 function H:center()
   self.mx,self.my=8,2*self.rows
-  self.field=nil
+  self.field,self.previous,self.pending=nil,nil,nil
   self.home=nil
 end
 function H:order()
@@ -200,15 +201,26 @@ function H:shape()
   if not self.home then self.home=T.array(4,function(i) return self:landing(i) end) end
   return self.home
 end
+local function same(a,b)
+  return a and b and a[1]==b[1] and a[2]==b[2] and a[3]==b[3] and a[4]==b[4]
+end
 function H:preview()
-  self.mx,self.my=8,2*self.rows
-  -- Invalidate only at a note boundary. Build once on the next grid
-  -- frame (or earlier if a pad is pressed between frames).
-  if self.home then
-    for i=1,4 do
-      if self:landing(i)~=self.home[i] then self:center(); return end
-    end
+  local mid=2*self.rows
+  self.mx,self.my=8,mid
+  local pause=params:get("hi_refresh")==2
+  local chord={self:landing(1),self:landing(2),self:landing(3),self:landing(4)}
+  if same(chord,self.home) then
+    if pause and self.pending then self.pending.start=util.time()+0.16 end
+    return
   end
+  -- Cancel the obsolete search. Only the newest target needs a map.
+  self.home,self.pending=chord,nil
+  if not self.field or same(chord,self.field[mid][8].notes) then return end
+  if self.previous and same(chord,self.previous[mid][8].notes) then
+    self.field,self.previous=self.previous,self.field
+    return
+  end
+  self.pending={start=util.time()+(pause and 0.16 or 0.022)}
 end
 -- Held and saved chromatic chord tones stay exact. Only the ring being
 -- turned moves on the underlying scale. The others can receive a push.
@@ -256,7 +268,7 @@ end
 -- The two axes and four quadrants have distinct jobs. A move to the
 -- left/right must lower/raise the sum of the four pitches. A move above
 -- or below home must have the corresponding harmonic colour.
-local function place_chords(field,mid,home,options,simple)
+local function place_chords(field,mid,home,options,simple,check)
   local root=identify(bit[home[1]] | bit[home[2]] | bit[home[3]] | bit[home[4]],home[1])
   local tonic=root and root.root or home[1]%12
   local function put(x,y,v)
@@ -279,7 +291,8 @@ local function place_chords(field,mid,home,options,simple)
   -- The middle column favours changing quality with very little travel.
   local horiz,vert={[-1]={},[1]={}},{[-1]={},[1]={}}
   local sector={[-1]={[-1]={},[1]={}},[1]={[-1]={},[1]={}}}
-  for _,v in ipairs(options) do
+  for index,v in ipairs(options) do
+    if index%48==0 then check() end
     local dx=v.tilt<0 and -1 or 1
     local dy=v.color>0 and -1 or 1
     if v.tilt~=0 then
@@ -305,6 +318,7 @@ local function place_chords(field,mid,home,options,simple)
     end
   end
   local function vertical(dir,r)
+    check()
     local best,distance=nil,math.huge
     for _,v in ipairs(vert[dir]) do
       if v.score>distance then break end
@@ -357,9 +371,7 @@ end
 
 -- Build only after a change to the arc chord. Grid presses always read
 -- this same table, including after a save and reload.
-function H:build_field()
-  if self.field then return end
-  local home=self:shape()
+function H:compute_field(home,check)
   local low,high=self:range()
   local lo,hi,cost,foreign={},{},{},{}
   for p=low,high do foreign[p]=self.allowed[p%12] and 0 or 1 end
@@ -417,6 +429,7 @@ function H:build_field()
   end
   for a=lo[1],hi[1] do
     for b=math.max(a,lo[2]),hi[2] do
+      check()
       local ab=bit[a] | bit[b]
       local cab=cost[1][a]+cost[2][b]
       for c=math.max(b,lo[3]),hi[3] do
@@ -430,33 +443,74 @@ function H:build_field()
       end
     end
   end
-  local function by_cost(a,b)
-    if a.score~=b.score then return a.score<b.score end
-    for i=1,4 do if a.notes[i]~=b.notes[i] then return a.notes[i]<b.notes[i] end end
-    return false
+  -- Four 4-bit offsets break ties in the same pitch order as the
+  -- enumeration. Sort numeric keys without a Lua comparison callback.
+  local keys,items={},{}
+  local function add(obj,extra)
+    obj.score=obj.score+extra
+    local n=obj.notes
+    local k=(((obj.score*16+n[1]-lo[1])*16+n[2]-lo[2])*16+n[3]-lo[3])*16+n[4]-lo[4]
+    items[k]=obj
+    keys[#keys+1]=k
   end
-  -- Prefer different harmonies over the same chord in many registers.
+  local index=0
   for _,list in pairs(buckets) do
-    for j,obj in ipairs(list) do
-      obj.score=obj.score+(j-1)*12
-      candidates[#candidates+1]=obj
-    end
+    index=index+1
+    if index%16==0 then check() end
+    for j,obj in ipairs(list) do add(obj,(j-1)*12) end
   end
-  if #candidates<40 then
-    for _,obj in ipairs(others) do
-      obj.score=obj.score+18
-      candidates[#candidates+1]=obj
-    end
+  if #keys<40 then
+    for _,obj in ipairs(others) do add(obj,18) end
   end
-  table.sort(candidates,by_cost)
-  place_chords(field,mid,home,candidates,simple)
-  self.field=field
+  check()
+  table.sort(keys)
+  check()
+  for i,k in ipairs(keys) do candidates[i]=items[k] end
+  place_chords(field,mid,home,candidates,simple,check)
+  return field
+end
+
+local function immediate() end
+function H:build_field()
+  -- Only layout changes and initial loading need a first map. An arc
+  -- gesture always leaves a complete playable field on the display.
+  if not self.field then self.field=self:compute_field(self:shape(),immediate) end
+end
+
+function H:refresh_preview()
+  local job=self.pending
+  local now=util.time()
+  if now<job.start then return end
+  if not job.worker then
+    local function check()
+      if util.time()>=job.deadline then coroutine.yield() end
+    end
+    job.worker=coroutine.create(function() return self:compute_field(self.home,check) end)
+  end
+  -- Run after the pitch commands. Give input and drawing a turn every
+  -- ~2 ms of search work, even if all four voices are far apart.
+  job.deadline=now+0.002
+  local ok,field=coroutine.resume(job.worker)
+  if not ok then error(field) end
+  if field then
+    self.previous,self.field,self.pending=self.field,field,nil
+  end
 end
 
 function H:land(x,y)
   self:build_field()
+  local mid=2*self.rows
   local target=self.field[y] and self.field[y][x]
   if not target then return false end
+  if self.pending then
+    if x==8 and y==mid then
+      target={notes=self.home}
+      self.pending.start=0
+    else
+      -- A tap during a search plays the visible pad and holds its map.
+      self.home,self.pending=self.field[mid][8].notes,nil
+    end
+  end
   self.mx,self.my=x,y
   for i,v in ipairs(self.voices) do
     v.pitch,v.at,v.slide=target.notes[i],nil,nil
@@ -751,6 +805,7 @@ function H:tick(dt)
     engine.melody(T.hz(self.lead_pitch),0,0.005,drift,tone)
     self.last_lead=nil
   end
+  if mapped and self.pending then self:refresh_preview() end
 end
 function H:chord(p,except)
   for j,v in ipairs(self.voices) do
@@ -859,6 +914,11 @@ function H:status()
   local change=self.changes[#self.changes]
   if params:get("hi_grid")==4 and self.on and self.mx then
     if change then return title..string.format("  hold %+d",change.x-quick_home) end
+    if self.pending then
+      local n=self.home
+      local l=identify(bit[n[1]] | bit[n[2]] | bit[n[3]] | bit[n[4]],n[1])
+      return (l and l.name or "shape").."  home"
+    end
     local selected=self.field and self.field[self.my][self.mx]
     if not selected then return title end
     return selected.title..(selected.common==4 and "  home" or "  "..selected.common.." same")
