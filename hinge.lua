@@ -28,6 +28,13 @@ local scales={
 local function pinned(v) return v.lock or #v.held>0 end
 local function heard(v) return v.borrow and v.borrow.pitch or v.shifted or v.pitch end
 function H:setup()
+  self:option("hi_sound","sound",{"synth","church organ"},2)
+  self:number("hi_bass","16 ft bass",0,100,62)
+  self:number("hi_pipes","upper pipes",0,100,50)
+  self.tone_dirty=true
+  for _,id in ipairs({"hi_sound","hi_bass","hi_pipes"}) do
+    params:set_action(id,function() self.tone_dirty=true end)
+  end
   self:option("hi_grid","grid mode",{"fifth voice","latch","chords","chord map"},4)
   self:option("hi_keys","keyboard",{"fourths","bands"},1)
   self:number("hi_lead","fifth level",0,100,80)
@@ -41,7 +48,7 @@ function H:setup()
   self:number("hi_drift","drift",0,100,32)
   self:number("hi_warm","brightness",0,100,49)
   self.voices=T.array(4,function(i)
-    return {pitch=({60,64,67,71})[i],held={},lock=false,last=""}
+    return {pitch=({60,64,67,71})[i],held={},lock=false}
   end)
   self.keys,self.changes={},{}
   params:set_action("hi_grid",function()
@@ -133,7 +140,7 @@ local function resting(h,v)
 end
 function H:center()
   self.mx,self.my=8,2*self.rows
-  self.field,self.previous,self.pending=nil,nil,nil
+  self.field,self.pending,self.recent=nil,nil,{}
   self.home=nil
 end
 function H:order()
@@ -143,7 +150,7 @@ function H:order()
     local j=i
     while j>1 and voices[j].pitch<voices[j-1].pitch do
       voices[j],voices[j-1]=voices[j-1],voices[j]
-      voices[j].last,voices[j-1].last="",""
+      voices[j].sent_pitch,voices[j-1].sent_pitch=nil,nil
       j=j-1
     end
   end
@@ -204,6 +211,14 @@ end
 local function same(a,b)
   return a and b and a[1]==b[1] and a[2]==b[2] and a[3]==b[3] and a[4]==b[4]
 end
+-- Completed maps are immutable. Keep the last eight for sweeps back
+-- across the same pitches. center() clears them on layout or pin changes.
+function H:show_field(field)
+  local recent=self.recent
+  recent[#recent+1]=self.field
+  if #recent>8 then table.remove(recent,1) end
+  self.field,self.pending=field,nil
+end
 function H:preview()
   local mid=2*self.rows
   self.mx,self.my=8,mid
@@ -216,11 +231,13 @@ function H:preview()
   -- Cancel the obsolete search. Only the newest target needs a map.
   self.home,self.pending=chord,nil
   if not self.field or same(chord,self.field[mid][8].notes) then return end
-  if self.previous and same(chord,self.previous[mid][8].notes) then
-    self.field,self.previous=self.previous,self.field
-    return
+  for i=#self.recent,1,-1 do
+    if same(chord,self.recent[i][mid][8].notes) then
+      self:show_field(table.remove(self.recent,i))
+      return
+    end
   end
-  self.pending={start=util.time()+(pause and 0.16 or 0.022)}
+  self.pending={start=util.time()+(pause and 0.16 or 0.012)}
 end
 -- Held and saved chromatic chord tones stay exact. Only the ring being
 -- turned moves on the underlying scale. The others can receive a push.
@@ -296,10 +313,9 @@ local function place_chords(field,mid,home,options,simple,check)
     local dx=v.tilt<0 and -1 or 1
     local dy=v.color>0 and -1 or 1
     if v.tilt~=0 then
-      local one_way=true
-      for i,p in ipairs(v.notes) do
-        if (p-home[i])*dx<0 then one_way=false; break end
-      end
+      local n=v.notes
+      local one_way=(n[1]-home[1])*dx>=0 and (n[2]-home[2])*dx>=0
+        and (n[3]-home[3])*dx>=0 and (n[4]-home[4])*dx>=0
       if one_way then
         local h=horiz[dx]
         local step=abs(v.tilt)
@@ -369,8 +385,19 @@ local function place_chords(field,mid,home,options,simple,check)
   end
 end
 
--- Build only after a change to the arc chord. Grid presses always read
--- this same table, including after a save and reload.
+-- Precompute the quality penalty for each possible bass and harmony.
+-- A zero penalty is still a known chord. nil means an unnamed voicing.
+local simple={maj7=true,m7=true,maj=true,min=true,["7"]=true,["6"]=true,m6=true,
+  sus4=true,sus2=true,add9=true,madd9=true}
+local penalties={}
+for bass=0,11 do
+  local row={}
+  for mask,labels in pairs(masks) do
+    row[mask]=simple[(labels[bass] or labels.default).kind] and 0 or 9
+  end
+  penalties[bass]=row
+end
+
 function H:compute_field(home,check)
   local low,high=self:range()
   local lo,hi,cost,foreign={},{},{},{}
@@ -384,88 +411,85 @@ function H:compute_field(home,check)
       cost[i][q]=d==0 and 0 or 6+3*d+d*d+2*foreign[q]
     end
   end
-  local function name(n)
-    local m=bit[n[1]] | bit[n[2]] | bit[n[3]] | bit[n[4]]
-    local lbl=identify(m,n[1])
-    return lbl and lbl.name or "shape"
-  end
   local mid=2*self.rows
   local field={}
   for y=1,2*mid-1 do field[y]={} end
-  field[mid][8]={notes=home,title=name(home),common=4}
-  local candidates,others,buckets={},{},{}
-  local simple={maj7=true,m7=true,maj=true,min=true,["7"]=true,["6"]=true,m6=true,
-    sus4=true,sus2=true,add9=true,madd9=true}
-  local function consider(a,b,c,d,mask,weight)
-    if weight==0 then return end
-    local label=identify(mask,a)
-    if not label and weight>36 then return end
-    local changed=(a~=home[1] and 1 or 0)+(b~=home[2] and 1 or 0)
-      +(c~=home[3] and 1 or 0)+(d~=home[4] and 1 or 0)
-    local outside=foreign[a]+foreign[b]+foreign[c]+foreign[d]
-    local same=4-changed
-    local score=weight+outside*5
-    if label and not simple[label.kind] then score=score+9 end
-    -- Avoid squared-off clusters at the bottom and exact doubles.
-    if a==b or b==c or c==d then score=score+34 end
-    if b-a==1 then score=score+8 end
-    local alt=not label
-    if alt and (changed>2 or (a~=home[1] and foreign[a]>0)
-      or (b~=home[2] and foreign[b]>0) or (c~=home[3] and foreign[c]>0)
-      or (d~=home[4] and foreign[d]>0)) then return end
-    local title=label and label.name or "shift"
-    local tilt=(a-home[1])+(b-home[2])+(c-home[3])+(d-home[4])
-    local color=label and label.color or 0
-    local list=buckets[mask]
-    if not alt and list and #list==3 and score>=list[3].score then return end
-    local obj={notes={a,b,c,d},kind=label and label.kind,root=label and label.root,score=score,common=same,title=title,
-      tilt=tilt,color=color,outside=outside,mask=mask}
-    if alt then others[#others+1]=obj; return end
-    if not list then list={}; buckets[mask]=list end
-    local j=1
-    while list[j] and list[j].score<=score do j=j+1 end
-    table.insert(list,j,obj)
-    list[4]=nil
-  end
+  local A,B,C,D=table.unpack(home)
+  local root=identify(bit[A] | bit[B] | bit[C] | bit[D],A)
+  field[mid][8]={notes=home,title=root and root.name or "shape",common=4}
+
+  -- Store just three scores per pitch-class set. Four offsets in the
+  -- low 16 bits preserve lexicographic order for ties. No per-voicing
+  -- tables are allocated in the inner search.
+  local best,second,third,extras={},{},{},{}
+  local ca,cb,cc,cd=table.unpack(cost)
+  local max=math.max
   for a=lo[1],hi[1] do
-    for b=math.max(a,lo[2]),hi[2] do
+    local penalty=penalties[a%12]
+    local abit=bit[a]
+    for b=max(a,lo[2]),hi[2] do
       check()
-      local ab=bit[a] | bit[b]
-      local cab=cost[1][a]+cost[2][b]
-      for c=math.max(b,lo[3]),hi[3] do
+      local ab=abit | bit[b]
+      local cab=ca[a]+cb[b]
+      local outside=foreign[a]+foreign[b]
+      local base=((a-lo[1])<<12) | ((b-lo[2])<<8)
+      local tight=(b-a==1 and 8 or 0)
+      for c=max(b,lo[3]),hi[3] do
         local abc=ab | bit[c]
-        local cabc=cab+cost[3][c]
-        for d=math.max(c,lo[4]),hi[4] do
+        local weight=cab+cc[c]
+        local bias=(outside+foreign[c])*5+tight
+        local duplicate=a==b or b==c
+        local packed=base+((c-lo[3])<<4)-lo[4]
+        for d=max(c,lo[4]),hi[4] do
           local mask=abc | bit[d]
-          local score=cabc+cost[4][d]
-          if masks[mask] or score<=36 then consider(a,b,c,d,mask,score) end
+          local extra=penalty[mask]
+          local w=weight+cd[d]
+          if extra then
+            local score=w+extra+bias+foreign[d]*5+((duplicate or c==d) and 34 or 0)
+            local k=(score<<16)+packed+d
+            if w>0 and (not third[mask] or k<third[mask]) then
+              if not best[mask] or k<best[mask] then
+                third[mask],second[mask],best[mask]=second[mask],best[mask],k
+              elseif not second[mask] or k<second[mask] then
+                third[mask],second[mask]=second[mask],k
+              else third[mask]=k end
+            end
+          elseif w>0 and w<=36 and (a==A or foreign[a]==0) and (b==B or foreign[b]==0)
+              and (c==C or foreign[c]==0) and (d==D or foreign[d]==0) then
+            local changes=(a~=A and 1 or 0)+(b~=B and 1 or 0)+(c~=C and 1 or 0)+(d~=D and 1 or 0)
+            if changes<=2 then
+              local score=w+18+bias+foreign[d]*5+((duplicate or c==d) and 34 or 0)
+              extras[#extras+1]=(score<<16)+packed+d
+            end
+          end
         end
       end
     end
   end
-  -- Four 4-bit offsets break ties in the same pitch order as the
-  -- enumeration. Sort numeric keys without a Lua comparison callback.
-  local keys,items={},{}
-  local function add(obj,extra)
-    obj.score=obj.score+extra
-    local n=obj.notes
-    local k=(((obj.score*16+n[1]-lo[1])*16+n[2]-lo[2])*16+n[3]-lo[3])*16+n[4]-lo[4]
-    items[k]=obj
+  local keys={}
+  for mask,k in pairs(best) do
     keys[#keys+1]=k
-  end
-  local index=0
-  for _,list in pairs(buckets) do
-    index=index+1
-    if index%16==0 then check() end
-    for j,obj in ipairs(list) do add(obj,(j-1)*12) end
+    if second[mask] then keys[#keys+1]=second[mask]+(12<<16) end
+    if third[mask] then keys[#keys+1]=third[mask]+(24<<16) end
   end
   if #keys<40 then
-    for _,obj in ipairs(others) do add(obj,18) end
+    for _,k in ipairs(extras) do keys[#keys+1]=k end
   end
   check()
   table.sort(keys)
   check()
-  for i,k in ipairs(keys) do candidates[i]=items[k] end
+  local candidates={}
+  for i,k in ipairs(keys) do
+    if i%48==0 then check() end
+    local a,b=lo[1]+((k>>12)&15),lo[2]+((k>>8)&15)
+    local c,d=lo[3]+((k>>4)&15),lo[4]+(k&15)
+    local mask=bit[a] | bit[b] | bit[c] | bit[d]
+    local label=identify(mask,a)
+    candidates[i]={notes={a,b,c,d},kind=label and label.kind,root=label and label.root,score=k>>16,
+      common=(a==A and 1 or 0)+(b==B and 1 or 0)+(c==C and 1 or 0)+(d==D and 1 or 0),
+      title=label and label.name or "shift",tilt=a+b+c+d-A-B-C-D,color=label and label.color or 0,
+      outside=foreign[a]+foreign[b]+foreign[c]+foreign[d],mask=mask}
+  end
   place_chords(field,mid,home,candidates,simple,check)
   return field
 end
@@ -493,7 +517,7 @@ function H:refresh_preview()
   local ok,field=coroutine.resume(job.worker)
   if not ok then error(field) end
   if field then
-    self.previous,self.field,self.pending=self.field,field,nil
+    self:show_field(field)
   end
 end
 
@@ -738,6 +762,16 @@ function H:action()
 end
 function H:tick(dt)
   self:map()
+  -- Send the restored stops once the engine has allocated its voices.
+  if self.tone_dirty then
+    self.tone_dirty=false
+    local organ=params:get("hi_sound")==2
+    if engine.hingePipes then
+      engine.hingePipes(organ and 1 or 0,params:get("hi_bass")/100,params:get("hi_pipes")/100)
+    elseif organ then
+      self:notice("restart for organ",2)
+    end
+  end
   local glide=params:get("hi_glide")/1000
   local smooth=params:get("hi_settle")==2
   local drift=params:get("hi_drift")/100
@@ -786,36 +820,41 @@ function H:tick(dt)
     if not mapped then self:project(v) end
     local pitch=heard(v)
     local amp=self.on and 1 or 0
-    local key=table.concat({T.round(pitch*1000),amp,lag,drift,tone},":")
-    if key~=v.last then
+    local rounded=T.round(pitch*1000)
+    if rounded~=v.sent_pitch or amp~=v.sent_amp or lag~=v.sent_lag
+        or drift~=v.sent_drift or tone~=v.sent_tone then
       engine.bend(i,T.hz(pitch),amp,lag,drift,tone)
-      v.last=key
+      v.sent_pitch,v.sent_amp,v.sent_lag,v.sent_drift,v.sent_tone=rounded,amp,lag,drift,tone
     end
   end
   local lead=self.keys[#self.keys]
   if lead then
     local level=params:get("hi_lead")/80
-    local key=table.concat({lead.pitch,level,glide,drift,tone},":")
-    if key~=self.last_lead then
+    if lead.pitch~=self.last_lead or level~=self.lead_level or glide~=self.lead_glide
+        or drift~=self.lead_drift or tone~=self.lead_tone then
       -- A fresh attack starts on pitch. Overlapping keys glide legato.
       engine.melody(T.hz(lead.pitch),level,self.last_lead and glide or 0.005,drift,tone)
-      self.last_lead,self.lead_pitch=key,lead.pitch
+      self.last_lead,self.lead_level,self.lead_glide=lead.pitch,level,glide
+      self.lead_drift,self.lead_tone=drift,tone
     end
   elseif self.last_lead then
-    engine.melody(T.hz(self.lead_pitch),0,0.005,drift,tone)
+    engine.melody(T.hz(self.last_lead),0,0.005,drift,tone)
     self.last_lead=nil
   end
   if mapped and self.pending then self:refresh_preview() end
 end
-function H:chord(p,except)
+-- Compute the occupied pitch classes once per ring or row group.
+function H:chord_mask(except)
+  local mask=0
   for j,v in ipairs(self.voices) do
-    if j~=except and T.round(heard(v))%12==p%12 then return true end
+    if j~=except then mask=mask | bit[T.round(heard(v))] end
   end
-  return false
+  return mask
 end
 function H:draw_map(g,y)
   self:build_field()
   local mid=2*self.rows
+  local chord=y+self.rows==2*mid and self:chord_mask()
   for row=y+1,y+self.rows do
     for x=1,16 do
       local light=0
@@ -825,7 +864,7 @@ function H:draw_map(g,y)
         elseif x<12 then
           local degree=(x-quick_home)%self.degrees
           local p=(self.root+scales[params:get("hi_scale")][degree+2])%12
-          light=x==quick_home and 12 or (self:chord(p) and 7 or 2)
+          light=x==quick_home and 12 or ((chord & bit[p])~=0 and 7 or 2)
           for k,h in ipairs(self.changes) do
             if h.x==x then light=k==#self.changes and 15 or 12 end
           end
@@ -847,6 +886,7 @@ function H:draw_grid(g,i,y)
   local v=self.voices[i]
   local mode=params:get("hi_grid")
   if mode==4 then return self:draw_map(g,y) end
+  local chord=self:chord_mask(mode==2 and i)
   for r=1,self.rows do
     for x=1,16 do
       local p=self:grid_pitch(i,r,x)
@@ -864,10 +904,10 @@ function H:draw_grid(g,i,y)
           end
         end
       elseif mode~=2 then
-        if self:chord(p) then light=9 end
+        if (chord & bit[p])~=0 then light=9 end
         if v.lock and T.round(v.pitch)==p then light=12 end
       else
-        if self:chord(p,i) then light=6 end
+        if (chord & bit[p])~=0 then light=6 end
         if T.round(v.pitch)==p then light=pinned(v) and 15 or 11 end
       end
       g:led(x,y+r,light)
@@ -892,11 +932,12 @@ function H:draw_arc(a,i)
   if glow>0 then
     for j=0,63 do T.led(a,i,j,glow) end
   end
+  local chord=self:chord_mask(i)
   -- One octave per circle. Destinations occupied by another voice glow.
   for p=0,11 do
     local light=self.allowed[p] and glow+3 or glow
     if p==self.root then light=glow+5 end
-    if self:chord(p,i) then light=9+T.round(glow/2) end
+    if (chord & bit[p])~=0 then light=9+T.round(glow/2) end
     T.led(a,i,p*64/12,light)
   end
   local h=pitch*64/12
@@ -936,10 +977,11 @@ function H:screen()
     local pitch=heard(v)
     T.txt(11,y,T.note(pitch),self.on and 15 or 7)
     if pinned(v) then T.box(30,y-5,3,5,15) end
+    local chord=self:chord_mask(i)
     for n=lo,hi do
       if self.allowed[n%12] then
         local x=37+(n-lo)*88/(hi-lo)
-        T.pixel(x,y-3,self:chord(n,i) and 9 or 3)
+        T.pixel(x,y-3,(chord & bit[n])~=0 and 9 or 3)
       end
     end
     if pitch~=v.pitch then T.box(T.round(37+(v.pitch-lo)*88/(hi-lo))-1,y-4,3,3,7) end
@@ -953,6 +995,7 @@ function H:export()
     return {pitch=v.at and self.notes[T.round(v.at)] or T.round(v.pitch),lock=v.lock}
   end)
   data.has_chords=true
+  data.has_organ=true
   data.has_map=true
   if params:get("hi_grid")==4 and self.home then
     data.neighbors={home=self.home,x=self.mx,y=self.my,key=self.key}
@@ -960,7 +1003,8 @@ function H:export()
   return data
 end
 function H:restore(d)
-  -- Open the map once on upgrade, then respect any subsequent mode choice.
+  -- Apply new defaults once, then respect saved sound and grid choices.
+  if not d.has_organ then params:set("hi_sound",2) end
   if not d.has_map then params:set("hi_grid",4) end
   if params:get("hi_grid")==4 then self.saved_map=d.neighbors end
   for i,v in ipairs(self.voices) do

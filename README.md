@@ -4,11 +4,11 @@ Shape four notes on arc. Play the chords around them on grid.
 
 ![Hinge moving from C major seventh through nearby chords on norns, arc 4 and grid 256](docs/hinge.gif)
 
-[Hear the progression](https://github.com/ikeadrift/hinge/raw/refs/heads/main/docs/hinge.mp3) · [Print the one-page grid guide](docs/hinge.pdf)
+[Hear the organ](https://github.com/ikeadrift/hinge/raw/refs/heads/main/docs/hinge.mp3) · [Hear the same chords on synth](https://github.com/ikeadrift/hinge/raw/refs/heads/main/docs/synth.mp3) · [Print the one-page grid guide](docs/hinge.pdf)
 
 ## Install
 
-Connect an **arc 4** and a **grid 256** or landscape **grid 128**. Hinge uses port 1 of each device type and includes its own synth engine.
+Connect an **arc 4** and a **grid 256** or landscape **grid 128**. Hinge uses port 1 of each device type and includes its own sound engine.
 
 Run this in the [Maiden](https://monome.org/docs/norns/maiden/) command line.
 
@@ -16,7 +16,7 @@ Run this in the [Maiden](https://monome.org/docs/norns/maiden/) command line.
 ;install https://github.com/ikeadrift/hinge
 ~~~
 
-Once installation finishes, restart norns so it finds the engine. Choose **SELECT → hinge**. For a manual install, put the whole folder at `dust/code/hinge/` with `hinge.lua` and `lib/` side by side.
+Restart norns after installing or updating Hinge so it loads the new engine. Choose **SELECT → hinge**. For a manual install, put the whole folder at `dust/code/hinge/` with `hinge.lua` and `lib/` side by side.
 
 ## Play a first progression
 
@@ -33,6 +33,16 @@ Tap the pad above home, then home, then the pad below it. Listen to the top note
 Tap home again. Turn **ring 2** slowly from E toward F. Halfway there, the grid shows the chords around F. You can tap one while the ring is still moving. Repeat the same three taps to hear how one note changes the choices.
 
 Grid taps keep all the pads in place so you can repeat a progression. Turning a ring starts a new map from the chord you're playing. Changing a pin, the root or the scale also rebuilds it.
+
+## Sound
+
+**Church organ** is the default. In **PARAMETERS → EDIT → sound**, switch to **synth** for the original voice. Hinge remembers your choice.
+
+- **16 ft bass** adds a low octave. Turn it down to give close chords more space.
+- **Upper pipes** brings out the higher octaves and fifths. **Brightness** changes the tone of the pipes.
+- **Drift** adds slow pitch movement. **Space** sets the size and level of the hall. Hold **K2** and turn **ring 4** to change it while you play. At zero you hear the pipes dry.
+
+Hinge synthesizes the pipes live. The attack and tone of the stops draw on [Lars Palo’s Bureå Funeral Chapel organ recordings](https://familjenpalo.se/vpo/download/).
 
 ## Read the map
 
@@ -65,6 +75,6 @@ Rings run from low to high. When two voices meet, Hinge looks for a nearby chord
 | Hold K2 and turn rings 1–4 | Tempo · glide · scale · space |
 | K2 + K3 | Save the session. Hinge also saves on exit. |
 
-In **PARAMETERS → EDIT**, adjust **brightness** for tone, **drift** for slow pitch movement and **space** for reverb. **Ticks / note** changes ring sensitivity. **Ring settle** chooses a quick snap or a slide over the glide time. The grid previews the landing note in either mode. Choose **grid update → on pause** in **PARAMETERS → EDIT** to wait for a pause in ring movement. In **live** mode the last complete map stays playable while the next one is prepared.
+In **PARAMETERS → EDIT**, **ticks / note** changes ring sensitivity. **Ring settle** chooses a quick snap or a slide over the glide time. The grid previews the landing note in either mode. Choose **grid update → on pause** in **PARAMETERS → EDIT** to wait for a pause in ring movement. In **live** mode the last complete map stays playable while the next one is prepared.
 
 **Grid mode** also offers **fifth voice** for a melody over the chord, **latch** for direct control of each voice, and **chords** for temporary changes on the bottom two rows. Choose **chord map** to return.
