@@ -1,6 +1,6 @@
 # hinge
 
-Shape four notes on arc. Play the chords around them on grid.
+Explore a chord on arc, hop around on grid.
 
 ![Hinge moving from C major seventh through nearby chords on norns, arc 4 and grid 256](docs/hinge.gif)
 
